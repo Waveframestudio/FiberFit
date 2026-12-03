@@ -21,7 +21,6 @@ import {
     Shield,
     Crown,
     Camera,
-    Wand2,
 } from 'lucide-react';
 
 interface SearchableExercise {
@@ -60,25 +59,29 @@ const COLOR_PRESETS = [
 
 const PRODUCTION_ORIGIN = 'https://fiberfit.netlify.app';
 
-type BgRemoveMode = 'auto' | 'dark' | 'light';
+interface ProcessedLogoResult {
+    logoDataUrl: string;
+    dominantColor: string | null;
+}
+
+const rgbToHex = (r: number, g: number, b: number) =>
+    '#' +
+    [r, g, b]
+        .map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0'))
+        .join('');
 
 /**
- * Quita el fondo de una foto/logo de forma inteligente:
- * - 'auto': detecta si el fondo de los bordes es oscuro o claro y aplica el recorte óptimo.
- * - 'dark': elimina fondos oscuros/sombras (ideal para logos claros en carteles o pantallas negras).
- * - 'light': elimina fondos claros/blancos (ideal para logos en papel o paredes claras).
- * Luego recorta automáticamente los márgenes transparentes para que el logo se vea grande y limpio.
+ * Procesa automáticamente la foto/imagen del logo:
+ * - Quita el fondo usando umbral automático de Otsu + preservación de colores vivos.
+ * - Recorta los márgenes vacíos para que el logo quede grande y cómodo en el cartel.
+ * - Extrae el color dominante del logo para personalizar automáticamente el cartel.
  */
-const removeBackgroundFromImage = (
-    dataUrl: string,
-    tolerance = 55,
-    mode: BgRemoveMode = 'auto'
-): Promise<string> => {
+const processLogoAndExtractColor = (dataUrl: string): Promise<ProcessedLogoResult> => {
     return new Promise((resolve) => {
         const img = new Image();
         img.crossOrigin = 'anonymous';
         img.onload = () => {
-            const maxDim = 600;
+            const maxDim = 640;
             const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
             const w = Math.max(1, Math.round(img.width * scale));
             const h = Math.max(1, Math.round(img.height * scale));
@@ -88,7 +91,7 @@ const removeBackgroundFromImage = (
             canvas.height = h;
             const ctx = canvas.getContext('2d');
             if (!ctx) {
-                resolve(dataUrl);
+                resolve({ logoDataUrl: dataUrl, dominantColor: null });
                 return;
             }
 
@@ -96,75 +99,146 @@ const removeBackgroundFromImage = (
             const imageData = ctx.getImageData(0, 0, w, h);
             const data = imageData.data;
 
-            // Muestrear el perímetro para detectar si el fondo es oscuro o claro
-            let borderLumSum = 0;
-            let borderCount = 0;
-            const step = Math.max(1, Math.floor(Math.min(w, h) / 40));
-            const samplePixel = (x: number, y: number) => {
-                const idx = (y * w + x) * 4;
-                const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-                borderLumSum += lum;
-                borderCount++;
-            };
-            for (let x = 0; x < w; x += step) {
-                samplePixel(x, 0);
-                samplePixel(x, h - 1);
+            // Verificar si el PNG ya trae fondo transparente
+            let transparentPixels = 0;
+            const totalPixels = w * h;
+            for (let i = 3; i < data.length; i += 4) {
+                if (data[i] < 200) transparentPixels++;
             }
-            for (let y = 0; y < h; y += step) {
-                samplePixel(0, y);
-                samplePixel(w - 1, y);
-            }
-            const avgBorderLum = borderCount > 0 ? borderLumSum / borderCount : 128;
+            const alreadyHasAlpha = transparentPixels / totalPixels > 0.08;
 
-            const effectiveMode: 'dark' | 'light' =
-                mode === 'auto' ? (avgBorderLum < 128 ? 'dark' : 'light') : mode;
+            if (!alreadyHasAlpha) {
+                const hist = new Int32Array(256);
+                let borderLumSum = 0;
+                let borderCount = 0;
 
-            // Umbral basado en la sensibilidad (tolerance: 15..120)
-            if (effectiveMode === 'dark') {
-                const cutLow = Math.min(200, avgBorderLum + tolerance * 0.85);
-                const cutHigh = Math.min(245, cutLow + 45);
-                for (let i = 0; i < data.length; i += 4) {
-                    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-                    const sat = Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]);
-                    // Preservar colores vivos aunque sean de luminancia media
-                    const effectiveVal = lum + sat * 0.35;
-                    if (effectiveVal <= cutLow) {
-                        data[i + 3] = 0;
-                    } else if (effectiveVal < cutHigh) {
-                        const alpha = (effectiveVal - cutLow) / (cutHigh - cutLow);
-                        data[i + 3] = Math.round(data[i + 3] * alpha);
+                for (let y = 0; y < h; y++) {
+                    for (let x = 0; x < w; x++) {
+                        const idx = (y * w + x) * 4;
+                        const lum = Math.round(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+                        hist[lum]++;
+                        if (x < 4 || x >= w - 4 || y < 4 || y >= h - 4) {
+                            borderLumSum += lum;
+                            borderCount++;
+                        }
                     }
                 }
-            } else {
-                const cutHigh = Math.max(60, avgBorderLum - tolerance * 0.85);
-                const cutLow = Math.max(15, cutHigh - 45);
-                for (let i = 0; i < data.length; i += 4) {
-                    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-                    const sat = Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]);
-                    const effectiveVal = lum - sat * 0.35;
-                    if (effectiveVal >= cutHigh) {
-                        data[i + 3] = 0;
-                    } else if (effectiveVal > cutLow) {
-                        const alpha = (cutHigh - effectiveVal) / (cutHigh - cutLow);
-                        data[i + 3] = Math.round(data[i + 3] * alpha);
+
+                const avgBorderLum = borderCount > 0 ? borderLumSum / borderCount : 128;
+                const isDarkBg = avgBorderLum < 128;
+
+                // Umbral óptimo de Otsu
+                let sum = 0;
+                for (let t = 0; t < 256; t++) sum += t * hist[t];
+                let sumB = 0;
+                let wB = 0;
+                let maxVar = 0;
+                let otsuThreshold = 128;
+
+                for (let t = 0; t < 256; t++) {
+                    wB += hist[t];
+                    if (wB === 0) continue;
+                    const wF = totalPixels - wB;
+                    if (wF === 0) break;
+                    sumB += t * hist[t];
+                    const mB = sumB / wB;
+                    const mF = (sum - sumB) / wF;
+                    const betweenVar = wB * wF * (mB - mF) * (mB - mF);
+                    if (betweenVar > maxVar) {
+                        maxVar = betweenVar;
+                        otsuThreshold = t;
                     }
                 }
+
+                const feather = 26;
+                for (let y = 0; y < h; y++) {
+                    for (let x = 0; x < w; x++) {
+                        const idx = (y * w + x) * 4;
+                        const r = data[idx];
+                        const g = data[idx + 1];
+                        const b = data[idx + 2];
+                        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+                        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+
+                        if (isDarkBg) {
+                            const score = lum + sat * 0.45;
+                            const low = Math.max(avgBorderLum + 22, otsuThreshold - 8);
+                            const high = low + feather;
+                            if (score <= low) {
+                                data[idx + 3] = 0;
+                            } else if (score < high) {
+                                data[idx + 3] = Math.round(((score - low) / feather) * 255);
+                            }
+                        } else {
+                            const score = lum - sat * 0.45;
+                            const high = Math.min(avgBorderLum - 22, otsuThreshold + 8);
+                            const low = high - feather;
+                            if (score >= high) {
+                                data[idx + 3] = 0;
+                            } else if (score > low) {
+                                data[idx + 3] = Math.round(((high - score) / feather) * 255);
+                            }
+                        }
+                    }
+                }
+
+                ctx.putImageData(imageData, 0, 0);
             }
 
-            ctx.putImageData(imageData, 0, 0);
-
-            // Auto-recorte al contenido visible del logo
+            // Extraer color dominante vibrante del logo y calcular bounding box
+            const buckets = new Map<string, { r: number; g: number; b: number; weight: number }>();
             let minX = w, minY = h, maxX = 0, maxY = 0;
-            for (let y = 0; y < h; y++) {
-                for (let x = 0; x < w; x++) {
-                    if (data[(y * w + x) * 4 + 3] > 30) {
-                        if (x < minX) minX = x;
-                        if (x > maxX) maxX = x;
-                        if (y < minY) minY = y;
-                        if (y > maxY) maxY = y;
+
+            const marginX = !alreadyHasAlpha ? Math.floor(w * 0.04) : 0;
+            const marginY = !alreadyHasAlpha ? Math.floor(h * 0.04) : 0;
+
+            for (let y = marginY; y < h - marginY; y++) {
+                for (let x = marginX; x < w - marginX; x++) {
+                    const idx = (y * w + x) * 4;
+                    const a = data[idx + 3];
+                    if (a < 60) continue;
+
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+
+                    const r = data[idx];
+                    const g = data[idx + 1];
+                    const b = data[idx + 2];
+                    const maxC = Math.max(r, g, b);
+                    const minC = Math.min(r, g, b);
+                    const sat = maxC === 0 ? 0 : (maxC - minC) / maxC;
+                    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+                    if (sat > 0.22 && lum > 0.18 && lum < 0.92) {
+                        const key = `${r >> 5}-${g >> 5}-${b >> 5}`;
+                        const weight = sat * sat * (0.5 + lum);
+                        const existing = buckets.get(key);
+                        if (existing) {
+                            existing.r += r * weight;
+                            existing.g += g * weight;
+                            existing.b += b * weight;
+                            existing.weight += weight;
+                        } else {
+                            buckets.set(key, { r: r * weight, g: g * weight, b: b * weight, weight });
+                        }
                     }
                 }
             }
+
+            let dominantColor: string | null = null;
+            let bestWeight = 0;
+            buckets.forEach((entry) => {
+                if (entry.weight > bestWeight) {
+                    bestWeight = entry.weight;
+                    dominantColor = rgbToHex(
+                        entry.r / entry.weight,
+                        entry.g / entry.weight,
+                        entry.b / entry.weight
+                    );
+                }
+            });
 
             if (maxX > minX && maxY > minY) {
                 const pad = 4;
@@ -179,14 +253,14 @@ const removeBackgroundFromImage = (
                 const outCtx = outCanvas.getContext('2d');
                 if (outCtx) {
                     outCtx.drawImage(canvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
-                    resolve(outCanvas.toDataURL('image/png'));
+                    resolve({ logoDataUrl: outCanvas.toDataURL('image/png'), dominantColor });
                     return;
                 }
             }
 
-            resolve(canvas.toDataURL('image/png'));
+            resolve({ logoDataUrl: canvas.toDataURL('image/png'), dominantColor });
         };
-        img.onerror = () => resolve(dataUrl);
+        img.onerror = () => resolve({ logoDataUrl: dataUrl, dominantColor: null });
         img.src = dataUrl;
     });
 };
@@ -235,7 +309,6 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
         return list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
     }, []);
 
-    // Ejercicio inicial para que la vista previa ya se vea lista al abrir /Qrs
     const defaultExercise = useMemo(() => {
         return (
             allExercises.find((e) => e.id === 'press-de-pecho-en-banco-plano') ||
@@ -248,19 +321,13 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
     const [previewQrUrl, setPreviewQrUrl] = useState<string>('');
     const [previewTargetUrl, setPreviewTargetUrl] = useState<string>('');
 
-    // Personalización rápida en /Qrs (se sincroniza con prop `gym` si viene desde /gyms)
     const [customGymName, setCustomGymName] = useState<string>(gym?.name || '');
-    const [rawLogoUrl, setRawLogoUrl] = useState<string>(gym?.logoUrl || '');
     const [customLogoUrl, setCustomLogoUrl] = useState<string>(gym?.logoUrl || '');
-    const [removeBgEnabled, setRemoveBgEnabled] = useState<boolean>(false);
-    const [bgMode, setBgMode] = useState<BgRemoveMode>('auto');
-    const [bgTolerance, setBgTolerance] = useState<number>(60);
     const [processingLogo, setProcessingLogo] = useState<boolean>(false);
     const [customColor, setCustomColor] = useState<string>(gym?.primaryColor || '#22c55e');
     const [presetIcon, setPresetIcon] = useState<PresetIconKey>('dumbbell');
     const [logoNotice, setLogoNotice] = useState<string | null>(null);
 
-    // Buscador y cola de impresión opcional
     const [query, setQuery] = useState('');
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
     const [cards, setCards] = useState<GeneratedQrCard[]>([]);
@@ -271,39 +338,13 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
     const previewCardRef = useRef<HTMLElement | null>(null);
     const cardRefs = useRef<Record<string, HTMLElement | null>>({});
 
-    // Sincronizar si el componente recibe `gym` desde /gyms
     useEffect(() => {
         if (gym) {
             setCustomGymName(gym.name);
-            setRawLogoUrl(gym.logoUrl || '');
             setCustomLogoUrl(gym.logoUrl || '');
-            setRemoveBgEnabled(false);
             setCustomColor(gym.primaryColor || '#22c55e');
         }
     }, [gym]);
-
-    // Procesar recorte de fondo cuando cambia rawLogoUrl, removeBgEnabled o bgTolerance
-    useEffect(() => {
-        if (!rawLogoUrl) {
-            setCustomLogoUrl('');
-            return;
-        }
-        if (!removeBgEnabled) {
-            setCustomLogoUrl(rawLogoUrl);
-            return;
-        }
-        let cancelled = false;
-        setProcessingLogo(true);
-        removeBackgroundFromImage(rawLogoUrl, bgTolerance, bgMode).then((cleaned) => {
-            if (!cancelled) {
-                setCustomLogoUrl(cleaned);
-                setProcessingLogo(false);
-            }
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [rawLogoUrl, removeBgEnabled, bgTolerance, bgMode]);
 
     const accentColor = customColor || '#22c55e';
     const effectiveBrandName = customGymName.trim();
@@ -316,7 +357,20 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
         return `${base}/trainer/${muscleKey}/${exerciseId}`;
     };
 
-    // Generar QR en tiempo real para la vista previa
+    const applyNewLogoDataUrl = async (rawDataUrl: string) => {
+        setProcessingLogo(true);
+        setLogoNotice(null);
+        try {
+            const { logoDataUrl, dominantColor } = await processLogoAndExtractColor(rawDataUrl);
+            setCustomLogoUrl(logoDataUrl);
+            if (dominantColor) {
+                setCustomColor(dominantColor);
+            }
+        } finally {
+            setProcessingLogo(false);
+        }
+    };
+
     useEffect(() => {
         if (!selectedExercise) return;
         let cancelled = false;
@@ -337,7 +391,6 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
         };
     }, [selectedExercise, gym?.slug]);
 
-    // Pegar logo directamente con Ctrl+V desde el portapapeles
     useEffect(() => {
         const handlePaste = (e: ClipboardEvent) => {
             const items = e.clipboardData?.items;
@@ -349,9 +402,7 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                         const reader = new FileReader();
                         reader.onload = (ev) => {
                             if (typeof ev.target?.result === 'string') {
-                                setRawLogoUrl(ev.target.result);
-                                setRemoveBgEnabled(false);
-                                setLogoNotice(null);
+                                applyNewLogoDataUrl(ev.target.result);
                             }
                         };
                         reader.readAsDataURL(file);
@@ -364,7 +415,6 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
         return () => window.removeEventListener('paste', handlePaste);
     }, []);
 
-    // Cerrar dropdown al hacer clic afuera
     useEffect(() => {
         const handleClickOutside = (e: MouseEvent) => {
             if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
@@ -386,23 +436,22 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
             .slice(0, 15);
     }, [query, allExercises]);
 
-    const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>, autoRemoveBg = false) => {
+    const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
 
         if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
             setLogoNotice(
-                'Si el logo está en PDF, hacé una captura de pantalla del logo y pegala directo acá con Ctrl+V (o subilo como PNG/JPG/SVG).'
+                'Si el logo está en PDF, hacé una captura de pantalla y pegala directo acá con Ctrl+V (o subilo como PNG/JPG/SVG).'
             );
+            e.target.value = '';
             return;
         }
 
-        setLogoNotice(null);
         const reader = new FileReader();
         reader.onload = (ev) => {
             if (typeof ev.target?.result === 'string') {
-                setRawLogoUrl(ev.target.result);
-                setRemoveBgEnabled(autoRemoveBg);
+                applyNewLogoDataUrl(ev.target.result);
             }
         };
         reader.readAsDataURL(file);
@@ -472,21 +521,16 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
     ) => (
         <article ref={refSetter} className="qr-sign">
             {/* Brand Header */}
-            <div className="flex items-center gap-2.5 z-10 max-w-full px-2">
+            <div className="flex items-center justify-center gap-3 z-10 max-w-full px-2">
                 {customLogoUrl ? (
                     <img
                         src={customLogoUrl}
                         alt={effectiveBrandName || 'Logo'}
-                        className={
-                            removeBgEnabled
-                                ? 'h-[46px] max-w-[120px] object-contain shrink-0'
-                                : 'w-[40px] h-[40px] rounded-lg object-contain bg-white/5 p-0.5 shrink-0'
-                        }
-                        style={removeBgEnabled ? undefined : { border: `1px solid ${accentColor}60` }}
+                        className="h-[52px] max-w-[140px] object-contain shrink-0"
                     />
                 ) : (
                     <div
-                        className="w-[32px] h-[32px] rounded-lg flex items-center justify-center shrink-0"
+                        className="w-[34px] h-[34px] rounded-lg flex items-center justify-center shrink-0"
                         style={{
                             background: `${accentColor}22`,
                             border: `1px solid ${accentColor}60`,
@@ -500,11 +544,11 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                     <div className="text-[20px] font-black tracking-tight text-white truncate">
                         {effectiveBrandName}
                     </div>
-                ) : (
+                ) : !customLogoUrl ? (
                     <div className="text-[20px] font-black tracking-tight text-white">
                         Fiber<span style={{ color: accentColor }}>Fit</span>
                     </div>
-                )}
+                ) : null}
             </div>
 
             {/* Exercise Title */}
@@ -680,11 +724,11 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                     Creador de Carteles QR para Máquinas
                 </h1>
                 <p className="text-sm text-zinc-400 mt-1 max-w-xl mx-auto">
-                    Armá al instante una muestra personalizada con el logo del gimnasio y el ejercicio que elija tu cliente.
+                    Sacale foto al logo del gym y elegí un ejercicio: la app quita el fondo y adapta el color del cartel automáticamente.
                 </p>
             </div>
 
-            {/* 1. PANEL DE CONTROLES: BUSCADOR DE EJERCICIO + LOGO / ICONO DEL GYM */}
+            {/* 1. PANEL DE CONTROLES ARRIBA */}
             <section className="no-print bg-[#141416] border border-zinc-800 rounded-2xl p-5 sm:p-6 mb-8 shadow-xl">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     {/* Columna A: Buscador de ejercicio */}
@@ -774,22 +818,21 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                         </div>
                     </div>
 
-                    {/* Columna B: Selector de Logo / Ícono y Color del Gym */}
+                    {/* Columna B: Cámara / Logo y Color táctil */}
                     <div className="space-y-5">
                         <div>
                             <label className="block text-xs font-bold uppercase tracking-wider text-green-400 mb-2">
                                 2. Logo o ícono del gimnasio
                             </label>
                             <div className="flex flex-wrap items-center gap-2.5">
-                                {/* Botón Cámara: abre cámara trasera en mobile y quita fondo automáticamente */}
                                 <label className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-green-500 hover:bg-green-400 active:scale-95 text-green-950 text-xs sm:text-sm font-extrabold cursor-pointer transition-all shadow-md shadow-green-500/20">
                                     <Camera size={17} />
-                                    Sacar foto al logo
+                                    {processingLogo ? 'Procesando logo...' : 'Sacar foto al logo'}
                                     <input
                                         type="file"
                                         accept="image/*"
                                         capture="environment"
-                                        onChange={(e) => handleLogoFileChange(e, true)}
+                                        onChange={handleLogoFileChange}
                                         className="hidden"
                                     />
                                 </label>
@@ -800,19 +843,15 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                                     <input
                                         type="file"
                                         accept="image/*,.svg,.pdf"
-                                        onChange={(e) => handleLogoFileChange(e, false)}
+                                        onChange={handleLogoFileChange}
                                         className="hidden"
                                     />
                                 </label>
 
-                                {rawLogoUrl && (
+                                {customLogoUrl && (
                                     <button
                                         type="button"
-                                        onClick={() => {
-                                            setRawLogoUrl('');
-                                            setCustomLogoUrl('');
-                                            setRemoveBgEnabled(false);
-                                        }}
+                                        onClick={() => setCustomLogoUrl('')}
                                         className="inline-flex items-center gap-1.5 px-3.5 py-3 rounded-xl bg-zinc-950 hover:bg-red-950/40 text-zinc-400 hover:text-red-400 border border-zinc-800 text-xs font-bold transition-colors"
                                     >
                                         <X size={14} />
@@ -821,70 +860,6 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                                 )}
                             </div>
 
-                            {/* Controles de quitar fondo cuando hay un logo cargado */}
-                            {rawLogoUrl && (
-                                <div className="mt-3 p-3 rounded-xl bg-zinc-950 border border-zinc-800 flex flex-col gap-2.5">
-                                    <div className="flex items-center justify-between gap-2">
-                                        <button
-                                            type="button"
-                                            onClick={() => setRemoveBgEnabled((v) => !v)}
-                                            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold border transition-colors ${
-                                                removeBgEnabled
-                                                    ? 'bg-green-500/15 text-green-400 border-green-500/40'
-                                                    : 'bg-zinc-900 text-zinc-300 border-zinc-700'
-                                            }`}
-                                        >
-                                            <Wand2 size={14} />
-                                            {processingLogo
-                                                ? 'Quitando fondo...'
-                                                : removeBgEnabled
-                                                    ? 'Sin fondo (activado)'
-                                                    : 'Quitar fondo automáticamente'}
-                                        </button>
-                                        {removeBgEnabled && (
-                                            <span className="text-[11px] font-mono text-zinc-400">
-                                                Sensibilidad: {bgTolerance}
-                                            </span>
-                                        )}
-                                    </div>
-                                    {removeBgEnabled && (
-                                        <>
-                                            <div className="flex items-center gap-1.5">
-                                                {(
-                                                    [
-                                                        { id: 'auto', label: 'Auto' },
-                                                        { id: 'dark', label: 'Fondo oscuro' },
-                                                        { id: 'light', label: 'Fondo claro' },
-                                                    ] as { id: BgRemoveMode; label: string }[]
-                                                ).map((m) => (
-                                                    <button
-                                                        key={m.id}
-                                                        type="button"
-                                                        onClick={() => setBgMode(m.id)}
-                                                        className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors ${
-                                                            bgMode === m.id
-                                                                ? 'bg-zinc-800 text-white border-green-500/60'
-                                                                : 'bg-zinc-900/60 text-zinc-400 border-zinc-800'
-                                                        }`}
-                                                    >
-                                                        {m.label}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                            <input
-                                                type="range"
-                                                min={15}
-                                                max={140}
-                                                value={bgTolerance}
-                                                onChange={(e) => setBgTolerance(Number(e.target.value))}
-                                                className="w-full h-2 cursor-pointer"
-                                                aria-label="Sensibilidad de recorte de fondo"
-                                            />
-                                        </>
-                                    )}
-                                </div>
-                            )}
-
                             {logoNotice && (
                                 <p className="mt-2 text-xs text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
                                     {logoNotice}
@@ -892,7 +867,6 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                             )}
                         </div>
 
-                        {/* Íconos rápidos si no sube logo */}
                         {!customLogoUrl && (
                             <div>
                                 <span className="block text-[11px] font-bold uppercase tracking-wider text-zinc-500 mb-2">
@@ -921,7 +895,7 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                             </div>
                         )}
 
-                        {/* Color principal — botones grandes y táctiles para mobile */}
+                        {/* Color principal táctil */}
                         <div>
                             <span className="block text-xs font-bold uppercase tracking-wider text-green-400 mb-2.5">
                                 3. Color del cartel (tocá para cambiar)
@@ -954,7 +928,6 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                                     );
                                 })}
 
-                                {/* Selector de color personalizado grande y táctil */}
                                 <label
                                     className="w-12 h-12 sm:w-11 sm:h-11 rounded-2xl border-2 border-dashed border-zinc-600 hover:border-white bg-zinc-900 flex items-center justify-center cursor-pointer active:scale-90 transition-all"
                                     title="Elegir otro color"
@@ -973,7 +946,7 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                 </div>
             </section>
 
-            {/* 2. VISTA PREVIA EN VIVO DEL CARTEL */}
+            {/* 2. VISTA PREVIA EN VIVO ABAJO */}
             {selectedExercise && (
                 <section className={`flex flex-col items-center mb-8 ${cards.length > 0 ? 'no-print' : ''}`}>
                     <div className="no-print mb-3 flex flex-wrap items-center justify-center gap-2">
@@ -1036,7 +1009,7 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                 </section>
             )}
 
-            {/* 3. HOJA DE IMPRESIÓN (si sumó varios carteles) */}
+            {/* 3. HOJA DE IMPRESIÓN */}
             {cards.length > 0 && (
                 <section>
                     <div className="no-print flex flex-wrap items-center justify-between gap-3 mb-4 px-1">
