@@ -973,32 +973,6 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                             <Printer size={16} className="text-green-400" />
                             Imprimir / PDF
                         </button>
-                        <button
-                            type="button"
-                            onClick={handleAddCurrentToSheet}
-                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 font-bold text-sm transition-colors"
-                        >
-                            <Plus size={16} className="text-green-400" />
-                            Sumar a hoja ({cards.length})
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleCopyUrl('preview', previewTargetUrl)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800 text-xs font-bold transition-colors"
-                            title={previewTargetUrl}
-                        >
-                            {copiedKey === 'preview' ? (
-                                <>
-                                    <Check size={14} className="text-green-400" />
-                                    <span className="text-green-400">Link copiado</span>
-                                </>
-                            ) : (
-                                <>
-                                    <Copy size={14} />
-                                    <span>Copiar link</span>
-                                </>
-                            )}
-                        </button>
                     </div>
 
                     <div className="qr-grid flex justify-center">
