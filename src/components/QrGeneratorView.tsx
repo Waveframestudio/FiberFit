@@ -60,11 +60,20 @@ const COLOR_PRESETS = [
 
 const PRODUCTION_ORIGIN = 'https://fiberfit.netlify.app';
 
+type BgRemoveMode = 'auto' | 'dark' | 'light';
+
 /**
- * Quita el fondo de una foto/logo detectando el color de los bordes
- * mediante flood-fill desde las esquinas y recorta el exceso transparente.
+ * Quita el fondo de una foto/logo de forma inteligente:
+ * - 'auto': detecta si el fondo de los bordes es oscuro o claro y aplica el recorte óptimo.
+ * - 'dark': elimina fondos oscuros/sombras (ideal para logos claros en carteles o pantallas negras).
+ * - 'light': elimina fondos claros/blancos (ideal para logos en papel o paredes claras).
+ * Luego recorta automáticamente los márgenes transparentes para que el logo se vea grande y limpio.
  */
-const removeBackgroundFromImage = (dataUrl: string, tolerance = 52): Promise<string> => {
+const removeBackgroundFromImage = (
+    dataUrl: string,
+    tolerance = 55,
+    mode: BgRemoveMode = 'auto'
+): Promise<string> => {
     return new Promise((resolve) => {
         const img = new Image();
         img.crossOrigin = 'anonymous';
@@ -87,74 +96,58 @@ const removeBackgroundFromImage = (dataUrl: string, tolerance = 52): Promise<str
             const imageData = ctx.getImageData(0, 0, w, h);
             const data = imageData.data;
 
-            // Muestrear las 4 esquinas para estimar el color de fondo
-            const cornerIndices = [
-                0,
-                (w - 1) * 4,
-                (h - 1) * w * 4,
-                ((h - 1) * w + (w - 1)) * 4,
-            ];
-            let bgR = 0, bgG = 0, bgB = 0;
-            cornerIndices.forEach((idx) => {
-                bgR += data[idx];
-                bgG += data[idx + 1];
-                bgB += data[idx + 2];
-            });
-            bgR = Math.round(bgR / 4);
-            bgG = Math.round(bgG / 4);
-            bgB = Math.round(bgB / 4);
-
-            const visited = new Uint8Array(w * h);
-            const queue = new Int32Array(w * h);
-            let head = 0;
-            let tail = 0;
-
-            const colorDist = (r: number, g: number, b: number) =>
-                Math.sqrt((r - bgR) ** 2 + (g - bgG) ** 2 + (b - bgB) ** 2);
-
-            const enqueueIfBg = (x: number, y: number) => {
-                if (x < 0 || x >= w || y < 0 || y >= h) return;
-                const pos = y * w + x;
-                if (visited[pos]) return;
-                const idx = pos * 4;
-                if (data[idx + 3] < 20 || colorDist(data[idx], data[idx + 1], data[idx + 2]) <= tolerance) {
-                    visited[pos] = 1;
-                    queue[tail++] = pos;
-                }
+            // Muestrear el perímetro para detectar si el fondo es oscuro o claro
+            let borderLumSum = 0;
+            let borderCount = 0;
+            const step = Math.max(1, Math.floor(Math.min(w, h) / 40));
+            const samplePixel = (x: number, y: number) => {
+                const idx = (y * w + x) * 4;
+                const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+                borderLumSum += lum;
+                borderCount++;
             };
-
-            // Iniciar flood-fill desde todos los bordes de la imagen
-            for (let x = 0; x < w; x++) {
-                enqueueIfBg(x, 0);
-                enqueueIfBg(x, h - 1);
+            for (let x = 0; x < w; x += step) {
+                samplePixel(x, 0);
+                samplePixel(x, h - 1);
             }
-            for (let y = 0; y < h; y++) {
-                enqueueIfBg(0, y);
-                enqueueIfBg(w - 1, y);
+            for (let y = 0; y < h; y += step) {
+                samplePixel(0, y);
+                samplePixel(w - 1, y);
             }
+            const avgBorderLum = borderCount > 0 ? borderLumSum / borderCount : 128;
 
-            while (head < tail) {
-                const pos = queue[head++];
-                const x = pos % w;
-                const y = (pos - x) / w;
-                const idx = pos * 4;
-                data[idx + 3] = 0; // Hacer transparente
+            const effectiveMode: 'dark' | 'light' =
+                mode === 'auto' ? (avgBorderLum < 128 ? 'dark' : 'light') : mode;
 
-                enqueueIfBg(x + 1, y);
-                enqueueIfBg(x - 1, y);
-                enqueueIfBg(x, y + 1);
-                enqueueIfBg(x, y - 1);
-            }
-
-            // Suavizado ligero en píxeles vecinos al fondo eliminado
-            const softTol = tolerance * 1.35;
-            for (let pos = 0; pos < w * h; pos++) {
-                if (visited[pos]) continue;
-                const idx = pos * 4;
-                const dist = colorDist(data[idx], data[idx + 1], data[idx + 2]);
-                if (dist < softTol) {
-                    const factor = Math.max(0, (dist - tolerance) / (softTol - tolerance));
-                    data[idx + 3] = Math.round(data[idx + 3] * factor);
+            // Umbral basado en la sensibilidad (tolerance: 15..120)
+            if (effectiveMode === 'dark') {
+                const cutLow = Math.min(200, avgBorderLum + tolerance * 0.85);
+                const cutHigh = Math.min(245, cutLow + 45);
+                for (let i = 0; i < data.length; i += 4) {
+                    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+                    const sat = Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]);
+                    // Preservar colores vivos aunque sean de luminancia media
+                    const effectiveVal = lum + sat * 0.35;
+                    if (effectiveVal <= cutLow) {
+                        data[i + 3] = 0;
+                    } else if (effectiveVal < cutHigh) {
+                        const alpha = (effectiveVal - cutLow) / (cutHigh - cutLow);
+                        data[i + 3] = Math.round(data[i + 3] * alpha);
+                    }
+                }
+            } else {
+                const cutHigh = Math.max(60, avgBorderLum - tolerance * 0.85);
+                const cutLow = Math.max(15, cutHigh - 45);
+                for (let i = 0; i < data.length; i += 4) {
+                    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+                    const sat = Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]);
+                    const effectiveVal = lum - sat * 0.35;
+                    if (effectiveVal >= cutHigh) {
+                        data[i + 3] = 0;
+                    } else if (effectiveVal > cutLow) {
+                        const alpha = (cutHigh - effectiveVal) / (cutHigh - cutLow);
+                        data[i + 3] = Math.round(data[i + 3] * alpha);
+                    }
                 }
             }
 
@@ -164,7 +157,7 @@ const removeBackgroundFromImage = (dataUrl: string, tolerance = 52): Promise<str
             let minX = w, minY = h, maxX = 0, maxY = 0;
             for (let y = 0; y < h; y++) {
                 for (let x = 0; x < w; x++) {
-                    if (data[(y * w + x) * 4 + 3] > 25) {
+                    if (data[(y * w + x) * 4 + 3] > 30) {
                         if (x < minX) minX = x;
                         if (x > maxX) maxX = x;
                         if (y < minY) minY = y;
@@ -174,7 +167,7 @@ const removeBackgroundFromImage = (dataUrl: string, tolerance = 52): Promise<str
             }
 
             if (maxX > minX && maxY > minY) {
-                const pad = 6;
+                const pad = 4;
                 const cropX = Math.max(0, minX - pad);
                 const cropY = Math.max(0, minY - pad);
                 const cropW = Math.min(w - cropX, maxX - minX + 1 + pad * 2);
@@ -260,7 +253,8 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
     const [rawLogoUrl, setRawLogoUrl] = useState<string>(gym?.logoUrl || '');
     const [customLogoUrl, setCustomLogoUrl] = useState<string>(gym?.logoUrl || '');
     const [removeBgEnabled, setRemoveBgEnabled] = useState<boolean>(false);
-    const [bgTolerance, setBgTolerance] = useState<number>(55);
+    const [bgMode, setBgMode] = useState<BgRemoveMode>('auto');
+    const [bgTolerance, setBgTolerance] = useState<number>(60);
     const [processingLogo, setProcessingLogo] = useState<boolean>(false);
     const [customColor, setCustomColor] = useState<string>(gym?.primaryColor || '#22c55e');
     const [presetIcon, setPresetIcon] = useState<PresetIconKey>('dumbbell');
@@ -300,7 +294,7 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
         }
         let cancelled = false;
         setProcessingLogo(true);
-        removeBackgroundFromImage(rawLogoUrl, bgTolerance).then((cleaned) => {
+        removeBackgroundFromImage(rawLogoUrl, bgTolerance, bgMode).then((cleaned) => {
             if (!cancelled) {
                 setCustomLogoUrl(cleaned);
                 setProcessingLogo(false);
@@ -309,7 +303,7 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
         return () => {
             cancelled = true;
         };
-    }, [rawLogoUrl, removeBgEnabled, bgTolerance]);
+    }, [rawLogoUrl, removeBgEnabled, bgTolerance, bgMode]);
 
     const accentColor = customColor || '#22c55e';
     const effectiveBrandName = customGymName.trim();
@@ -483,8 +477,12 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                     <img
                         src={customLogoUrl}
                         alt={effectiveBrandName || 'Logo'}
-                        className="w-[38px] h-[38px] rounded-lg object-contain bg-white/5 p-0.5 shrink-0"
-                        style={{ border: `1px solid ${accentColor}60` }}
+                        className={
+                            removeBgEnabled
+                                ? 'h-[46px] max-w-[120px] object-contain shrink-0'
+                                : 'w-[40px] h-[40px] rounded-lg object-contain bg-white/5 p-0.5 shrink-0'
+                        }
+                        style={removeBgEnabled ? undefined : { border: `1px solid ${accentColor}60` }}
                     />
                 ) : (
                     <div
@@ -850,15 +848,39 @@ export const QrGeneratorView: React.FC<QrGeneratorViewProps> = ({ gym = null }) 
                                         )}
                                     </div>
                                     {removeBgEnabled && (
-                                        <input
-                                            type="range"
-                                            min={15}
-                                            max={120}
-                                            value={bgTolerance}
-                                            onChange={(e) => setBgTolerance(Number(e.target.value))}
-                                            className="w-full h-2 cursor-pointer"
-                                            aria-label="Sensibilidad de recorte de fondo"
-                                        />
+                                        <>
+                                            <div className="flex items-center gap-1.5">
+                                                {(
+                                                    [
+                                                        { id: 'auto', label: 'Auto' },
+                                                        { id: 'dark', label: 'Fondo oscuro' },
+                                                        { id: 'light', label: 'Fondo claro' },
+                                                    ] as { id: BgRemoveMode; label: string }[]
+                                                ).map((m) => (
+                                                    <button
+                                                        key={m.id}
+                                                        type="button"
+                                                        onClick={() => setBgMode(m.id)}
+                                                        className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors ${
+                                                            bgMode === m.id
+                                                                ? 'bg-zinc-800 text-white border-green-500/60'
+                                                                : 'bg-zinc-900/60 text-zinc-400 border-zinc-800'
+                                                        }`}
+                                                    >
+                                                        {m.label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                            <input
+                                                type="range"
+                                                min={15}
+                                                max={140}
+                                                value={bgTolerance}
+                                                onChange={(e) => setBgTolerance(Number(e.target.value))}
+                                                className="w-full h-2 cursor-pointer"
+                                                aria-label="Sensibilidad de recorte de fondo"
+                                            />
+                                        </>
                                     )}
                                 </div>
                             )}
