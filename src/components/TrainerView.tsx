@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import gsap from 'gsap';
 import { MUSCLE_GROUPS_DATA, MuscleGroupData, ExerciseDetail } from '../data/trainerData';
+import { GymBrand } from '../data/gymsData';
 import { BodyDiagram } from './BodyDiagram';
 import { ChevronDown, ChevronUp, ArrowLeft, Play, Sparkles, HelpCircle, ChevronRight, Dumbbell, Layers, Flame, User, Clock, Link2, Check } from 'lucide-react';
 
@@ -69,7 +70,12 @@ const findExerciseById = (exerciseId: string): { muscleKey: string; categoryId: 
 };
 
 const parseTrainerPath = (pathname: string): { muscleKey: string | null; categoryId: string | null; exercise: ExerciseDetail | null } => {
-    const segments = pathname.split('/').filter(Boolean).map((s) => decodeURIComponent(s).toLowerCase());
+    let segments = pathname.split('/').filter(Boolean).map((s) => decodeURIComponent(s).toLowerCase());
+
+    // Si viene con prefijo /gym/:slug/..., lo removemos para parsear la ruta interna
+    if (segments[0] === 'gym' && segments[1]) {
+        segments = segments.slice(2);
+    }
 
     // Soporta /ejercicio/:exerciseId
     if (segments[0] === 'ejercicio' && segments[1]) {
@@ -101,7 +107,12 @@ const parseTrainerPath = (pathname: string): { muscleKey: string | null; categor
     return { muscleKey: null, categoryId: 'mancuernas', exercise: null };
 };
 
-export const TrainerView: React.FC = () => {
+interface TrainerViewProps {
+    gym?: GymBrand | null;
+}
+
+export const TrainerView: React.FC<TrainerViewProps> = ({ gym = null }) => {
+    const basePrefix = gym ? `/gym/${gym.slug}` : '';
     const initialRoute = parseTrainerPath(window.location.pathname);
     const [selectedMuscleKey, setSelectedMuscleKey] = useState<string | null>(initialRoute.muscleKey);
     const [openCategory, setOpenCategory] = useState<string | null>(initialRoute.categoryId);
@@ -145,7 +156,7 @@ export const TrainerView: React.FC = () => {
         setSelectedExercise(null);
         setLastMuscleKey(key);
         localStorage.setItem('trainer_last_muscle', key);
-        window.history.pushState({}, '', `/trainer/${key}`);
+        window.history.pushState({}, '', `${basePrefix}/trainer/${key}`);
         window.scrollTo({ top: 0, behavior: 'smooth' });
         const muscleData = MUSCLE_GROUPS_DATA[key];
         if (muscleData && muscleData.equipmentCategories.length > 0) {
@@ -161,7 +172,7 @@ export const TrainerView: React.FC = () => {
         setLastExerciseId(exercise.id);
         localStorage.setItem('trainer_last_exercise', exercise.id);
         if (selectedMuscleKey) {
-            window.history.pushState({}, '', `/trainer/${selectedMuscleKey}/${exercise.id}`);
+            window.history.pushState({}, '', `${basePrefix}/trainer/${selectedMuscleKey}/${exercise.id}`);
         }
         window.scrollTo({ top: 0, behavior: 'smooth' });
     };
@@ -169,7 +180,7 @@ export const TrainerView: React.FC = () => {
     const handleBackToMuscleView = () => {
         setSelectedExercise(null);
         if (selectedMuscleKey) {
-            window.history.pushState({}, '', `/trainer/${selectedMuscleKey}`);
+            window.history.pushState({}, '', `${basePrefix}/trainer/${selectedMuscleKey}`);
         }
         const restoreY = savedScrollYRef.current;
         setTimeout(() => {
@@ -180,13 +191,13 @@ export const TrainerView: React.FC = () => {
     const handleBackToMusclesList = () => {
         setSelectedMuscleKey(null);
         setSelectedExercise(null);
-        window.history.pushState({}, '', '/trainer');
+        window.history.pushState({}, '', gym ? `/gym/${gym.slug}` : '/trainer');
         window.scrollTo({ top: 0, behavior: 'smooth' });
     };
 
     const handleCopyExerciseLink = async () => {
         if (!selectedMuscleKey || !selectedExercise) return;
-        const url = `${window.location.origin}/trainer/${selectedMuscleKey}/${selectedExercise.id}`;
+        const url = `${window.location.origin}${basePrefix}/trainer/${selectedMuscleKey}/${selectedExercise.id}`;
         try {
             await navigator.clipboard.writeText(url);
             setCopiedLink(true);
@@ -198,6 +209,62 @@ export const TrainerView: React.FC = () => {
 
     return (
         <div ref={containerRef} className="w-full max-w-6xl mx-auto px-1 sm:px-4 py-3 md:py-8 text-gray-100">
+            {/* Banner de marca del gimnasio cliente (solo cuando se accede vía /gym/:slug) */}
+            {gym && (
+                <div
+                    className="mb-5 rounded-2xl p-4 sm:p-5 border bg-zinc-950/85 backdrop-blur-md flex flex-wrap items-center justify-between gap-4 shadow-xl"
+                    style={{
+                        borderColor: `${gym.primaryColor}55`,
+                        boxShadow: `0 12px 35px -15px ${gym.primaryColor}45`,
+                    }}
+                >
+                    <div className="flex items-center gap-3.5">
+                        {gym.logoUrl ? (
+                            <img
+                                src={gym.logoUrl}
+                                alt={gym.name}
+                                className="w-12 h-12 rounded-xl object-contain bg-white/5 p-1"
+                                style={{ border: `1px solid ${gym.primaryColor}60` }}
+                            />
+                        ) : (
+                            <div
+                                className="w-12 h-12 rounded-xl flex items-center justify-center font-black text-lg"
+                                style={{
+                                    backgroundColor: `${gym.primaryColor}22`,
+                                    border: `1px solid ${gym.primaryColor}66`,
+                                    color: gym.primaryColor,
+                                }}
+                            >
+                                {gym.name.slice(0, 2).toUpperCase()}
+                            </div>
+                        )}
+                        <div>
+                            <div className="flex items-center gap-2">
+                                <span className="text-lg sm:text-xl font-black text-white tracking-tight">
+                                    {gym.name}
+                                </span>
+                                <span
+                                    className="text-[10px] font-extrabold uppercase tracking-widest px-2 py-0.5 rounded-full"
+                                    style={{
+                                        backgroundColor: `${gym.primaryColor}20`,
+                                        color: gym.primaryColor,
+                                        border: `1px solid ${gym.primaryColor}45`,
+                                    }}
+                                >
+                                    Guía Oficial
+                                </span>
+                            </div>
+                            <p className="text-xs sm:text-sm text-zinc-400">
+                                {gym.tagline}
+                                {gym.instagram ? ` · ${gym.instagram}` : ''}
+                            </p>
+                        </div>
+                    </div>
+                    <div className="text-[11px] font-semibold uppercase tracking-widest text-zinc-500">
+                        Powered by <span className="text-green-500 font-bold">FiberFit</span>
+                    </div>
+                </div>
+            )}
             {/* STAGE 3: EXERCISE DETAIL VIEW */}
             {selectedExercise && selectedMuscle ? (
                 <div className="bg-gray-900/90 sm:bg-gray-900/80 backdrop-blur-md -mx-5 sm:mx-0 rounded-none sm:rounded-2xl p-3 sm:p-6 md:p-8 border-x-0 sm:border border-gray-800 shadow-2xl">

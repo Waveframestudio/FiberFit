@@ -5,6 +5,8 @@ import RoutineView from './components/RoutineView'
 import { TrainerView } from './components/TrainerView'
 import { NutritionView } from './components/NutritionView'
 import { QrGeneratorView } from './components/QrGeneratorView'
+import { GymStudioView } from './components/GymStudioView'
+import { extractGymSlugFromPath, getGymBySlug } from './data/gymsData'
 import { apiService } from './services/apiService'
 import { Routine, GOAL_MAP, LEVEL_MAP, TYPE_MAP, MUSCLE_GROUP_MAP } from './types/routine'
 import { Dumbbell, History, Layout, Trash2, Calendar, CheckCircle2, X, Apple } from 'lucide-react'
@@ -18,10 +20,12 @@ interface SavedRoutine extends Routine {
     savedAt: string;
 }
 
-type ViewType = 'generator' | 'nutrition' | 'trainer' | 'history' | 'qrs';
+type ViewType = 'generator' | 'nutrition' | 'trainer' | 'history' | 'qrs' | 'gyms';
 
 const getViewFromPath = (pathname: string): ViewType => {
     const clean = pathname.toLowerCase();
+    if (clean === '/gyms' || clean.startsWith('/gyms/')) return 'gyms';
+    if (clean.startsWith('/gym/')) return 'trainer';
     if (clean.startsWith('/qrs')) return 'qrs';
     if (clean.startsWith('/trainer') || clean.startsWith('/ejercicio')) return 'trainer';
     if (clean.startsWith('/nutricion') || clean.startsWith('/nutrition')) return 'nutrition';
@@ -56,19 +60,43 @@ function App() {
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [view, setView] = useState<ViewType>(() => getViewFromPath(window.location.pathname))
+    const [activeGymSlug, setActiveGymSlug] = useState<string | null>(() => extractGymSlugFromPath(window.location.pathname))
     const [history, setHistory] = useState<SavedRoutine[]>([])
+
+    const activeGym = getGymBySlug(activeGymSlug)
 
     const navigateToView = (nextView: ViewType) => {
         setView(nextView)
-        const targetPath = nextView === 'trainer' ? '/trainer' : nextView === 'nutrition' ? '/nutricion' : nextView === 'qrs' ? '/Qrs' : '/'
+        if (nextView !== 'trainer') {
+            setActiveGymSlug(null)
+        }
+        const targetPath =
+            nextView === 'trainer'
+                ? activeGymSlug
+                    ? `/gym/${activeGymSlug}`
+                    : '/trainer'
+                : nextView === 'nutrition'
+                    ? '/nutricion'
+                    : nextView === 'qrs'
+                        ? '/Qrs'
+                        : nextView === 'gyms'
+                            ? '/gyms'
+                            : '/'
         if (window.location.pathname !== targetPath) {
             window.history.pushState({}, '', targetPath)
         }
     }
 
+    const handleOpenGymPreview = (gymSlug: string) => {
+        setActiveGymSlug(gymSlug)
+        setView('trainer')
+        window.history.pushState({}, '', `/gym/${gymSlug}`)
+    }
+
     useEffect(() => {
         const onPopState = () => {
             setView(getViewFromPath(window.location.pathname))
+            setActiveGymSlug(extractGymSlugFromPath(window.location.pathname))
         }
         window.addEventListener('popstate', onPopState)
         return () => window.removeEventListener('popstate', onPopState)
@@ -454,10 +482,38 @@ function App() {
             <header ref={headerRef} className="bg-gray-950 border-b border-green-900/30 py-6 px-4 sticky top-0 z-50 backdrop-blur-md bg-gray-950/80">
                 <div className="max-w-7xl mx-auto grid grid-cols-2 md:grid-cols-3 items-center">
                     <div className="flex items-center gap-3">
-                        <div ref={logoRef} className="header-logo bg-green-600 p-2 rounded-xl text-white cursor-pointer" onClick={() => { setView('generator'); setRoutine(null); }}>
-                            <Dumbbell size={24} />
-                        </div>
-                        <h1 ref={titleRef} className="header-title text-xl font-bold text-white tracking-tight">Fiber<span className="text-green-500">Fit</span></h1>
+                        {activeGym ? (
+                            <>
+                                {activeGym.logoUrl ? (
+                                    <img
+                                        src={activeGym.logoUrl}
+                                        alt={activeGym.name}
+                                        className="w-10 h-10 rounded-xl object-contain bg-white/5 p-1 cursor-pointer"
+                                        style={{ border: `1px solid ${activeGym.primaryColor}66` }}
+                                        onClick={() => handleOpenGymPreview(activeGym.slug)}
+                                    />
+                                ) : (
+                                    <div
+                                        ref={logoRef}
+                                        className="header-logo p-2 rounded-xl text-white cursor-pointer font-black w-10 h-10 flex items-center justify-center"
+                                        style={{ backgroundColor: activeGym.primaryColor }}
+                                        onClick={() => handleOpenGymPreview(activeGym.slug)}
+                                    >
+                                        {activeGym.name.slice(0, 2).toUpperCase()}
+                                    </div>
+                                )}
+                                <h1 ref={titleRef} className="header-title text-xl font-bold text-white tracking-tight">
+                                    {activeGym.name}
+                                </h1>
+                            </>
+                        ) : (
+                            <>
+                                <div ref={logoRef} className="header-logo bg-green-600 p-2 rounded-xl text-white cursor-pointer" onClick={() => { navigateToView('generator'); setRoutine(null); }}>
+                                    <Dumbbell size={24} />
+                                </div>
+                                <h1 ref={titleRef} className="header-title text-xl font-bold text-white tracking-tight">Fiber<span className="text-green-500">Fit</span></h1>
+                            </>
+                        )}
                     </div>
 
                     <div ref={navRef} className="flex justify-center">
@@ -536,7 +592,7 @@ function App() {
                 ) : view === 'trainer' ? (
                     <div className="py-8 px-4">
                         <NavLinks view={view} setView={navigateToView} setRoutine={setRoutine} isMobile={true} />
-                        <TrainerView />
+                        <TrainerView gym={activeGym} />
                     </div>
                 ) : view === 'nutrition' ? (
                     <div className="py-2 px-0 md:py-8 md:px-4">
@@ -547,6 +603,11 @@ function App() {
                     <div className="py-4 px-2 md:py-8 md:px-4">
                         <NavLinks view={view} setView={navigateToView} setRoutine={setRoutine} isMobile={true} />
                         <QrGeneratorView />
+                    </div>
+                ) : view === 'gyms' ? (
+                    <div className="py-4 px-2 md:py-8 md:px-4">
+                        <NavLinks view={view} setView={navigateToView} setRoutine={setRoutine} isMobile={true} />
+                        <GymStudioView onOpenGymPreview={handleOpenGymPreview} />
                     </div>
                 ) : (
                     /* History View */
